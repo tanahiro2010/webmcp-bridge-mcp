@@ -40,6 +40,22 @@ bun run build
 bun run start
 ```
 
+## テスト
+
+```bash
+bun test
+```
+
+`test/bridge.test.ts` が実際の MCP サーバー（`src/index.ts`）を子プロセスとして起動し、実際の
+`@modelcontextprotocol/sdk` の `Client`（＝ Antigravity CLI のような LLM エージェントの代わりに、
+スクリプトで直接 tool を呼ぶ「モックされたエージェント」）を接続します。Chrome Extension の代わりに
+`FakeExtension` クラスが同じ WebSocket プロトコルを喋って接続することで、ブラウザ無しに
+接続状態・`tabs/list` の live 問い合わせ・`discover_tools` のキャッシュ / `forceRefresh`・
+tool 呼び出しの並行実行・切断時のクリーンアップまで、ブリッジのロジック全体を検証します。
+
+拡張機能自体（overlay の表示、DOM 操作を伴う tool 実行など）の検証は
+[webmcp-bridge-extension](../webmcp-bridge-extension) 側の Playwright テストで行っています。
+
 ## Antigravity CLI への登録例
 
 npm に公開済みの場合、事前の `bun install` やパスの指定なしに `bunx` / `npx` だけで起動できます
