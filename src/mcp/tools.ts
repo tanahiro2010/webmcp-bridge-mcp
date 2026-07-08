@@ -17,6 +17,17 @@ function errorResult(message: string): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify({ error: message }) }], isError: true };
 }
 
+// Real-browser testing found that a declarative (annotated-form) tool without
+// `toolautosubmit` is a *manual-confirmation* tool: per spec, the browser focuses the
+// submit button and waits for an actual human to click it before execute() resolves at
+// all - at least one native browser implementation blocks executeTool() the whole time
+// rather than returning a "pending" status immediately the way our own polyfill does.
+// Calling such a tool with nobody there to click will hang until this timeout. 10s was
+// too tight even for ordinary (non-manual) calls, so the default is a bit more generous;
+// callers can raise `timeoutMs` further for tools they know are manual (check
+// `requiresUserGesture` from webmcp_discover_tools first).
+const DEFAULT_TOOL_CALL_TIMEOUT_MS = 30_000;
+
 export function registerTools(server: McpServer, wsServer: BridgeWsServer, registry: TabRegistry): void {
   server.registerTool(
     "webmcp_get_status",
@@ -113,9 +124,19 @@ export function registerTools(server: McpServer, wsServer: BridgeWsServer, regis
         tabId: z.number().int().optional().describe("Chrome tab id. Defaults to the active tab of the focused window."),
         toolId: z.string().describe("The id of the WebMCP tool to call."),
         args: z.record(z.string(), z.unknown()).optional().describe("Arguments to pass to the tool."),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            `How long to wait for the tool call to finish (default ${DEFAULT_TOOL_CALL_TIMEOUT_MS}ms). Increase this for ` +
+              "declarative (form-based) tools on browsers with native WebMCP support, which can be much slower than " +
+              "imperative tools - especially if the tab isn't visibly focused.",
+          ),
       },
     },
-    async ({ tabId, toolId, args }) => {
+    async ({ tabId, toolId, args, timeoutMs }) => {
       if (!wsServer.isConnected()) {
         return jsonResult({ ok: false, error: "Extension not connected: open Chrome with the WebMCP Bridge extension loaded." });
       }
@@ -126,7 +147,11 @@ export function registerTools(server: McpServer, wsServer: BridgeWsServer, regis
       }
 
       try {
-        const raw = await wsServer.sendRequest("tool/call", { tabId: resolvedTabId, toolId, args });
+        const raw = await wsServer.sendRequest(
+          "tool/call",
+          { tabId: resolvedTabId, toolId, args },
+          timeoutMs ?? DEFAULT_TOOL_CALL_TIMEOUT_MS,
+        );
         const parsed = toolCallResultSchema.safeParse(raw);
         if (!parsed.success) {
           return jsonResult({ ok: false, error: "Extension returned an unexpected tool/call response." });
