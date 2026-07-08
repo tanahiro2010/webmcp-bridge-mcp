@@ -19,6 +19,7 @@
     "postbuild": "chmod +x dist/index.js",
     "start": "bun dist/index.js",
     "typecheck": "tsc --noEmit",
+    "test": "bun test",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
