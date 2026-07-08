@@ -3,12 +3,23 @@
   "version": "0.1.0",
   "description": "MCP server that bridges an MCP client (e.g. Antigravity CLI) to a Chrome extension over WebSocket, so MCP tool calls can drive WebMCP tools on the currently open web page.",
   "type": "module",
-  "private": true,
+  "bin": {
+    "webmcp-bridge-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "bun run --watch src/index.ts",
-    "build": "bun build src/index.ts --outdir dist --target bun",
+    "build": "bun build src/index.ts --outdir dist --target node --banner \"#!/usr/bin/env node\"",
+    "postbuild": "chmod +x dist/index.js",
     "start": "bun dist/index.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

@@ -42,6 +42,35 @@ bun run start
 
 ## Antigravity CLI への登録例
 
+npm に公開済みの場合、事前の `bun install` やパスの指定なしに `bunx` / `npx` だけで起動できます
+（初回実行時に自動でダウンロード・キャッシュされます）。
+
+```json
+{
+  "mcpServers": {
+    "webmcp-bridge": {
+      "command": "bunx",
+      "args": ["-y", "webmcp-bridge-mcp"]
+    }
+  }
+}
+```
+
+`npx` でも同様に動きます（`bin` エントリはプレーンな Node.js 上での動作を確認済みです）。
+
+```json
+{
+  "mcpServers": {
+    "webmcp-bridge": {
+      "command": "npx",
+      "args": ["-y", "webmcp-bridge-mcp"]
+    }
+  }
+}
+```
+
+このリポジトリから直接ソースで動かしたい場合（開発中・未公開の場合）は、従来どおり `cwd` を指定してください。
+
 ```json
 {
   "mcpServers": {
@@ -53,6 +82,13 @@ bun run start
   }
 }
 ```
+
+### npm 公開の準備について
+
+`package.json` に `bin` エントリ（`dist/index.js`、`#!/usr/bin/env node` シェバン付き）を用意してあり、
+`bun run build` は `--target node` でビルドするため `node` / `bun` どちらからも実行できます。
+`npm pack --dry-run` で中身が `dist/index.js` と `README.md` だけになることを確認済みです。
+実際に公開する場合は `npm publish`（または `bun publish`）を実行してください。
 
 ## WebSocket URL
 
