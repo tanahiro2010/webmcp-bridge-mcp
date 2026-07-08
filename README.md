@@ -105,7 +105,7 @@ ws://127.0.0.1:8787
 | `webmcp_get_status` | Extension の接続状態、既知タブ数、アクティブタブ ID を返す |
 | `webmcp_list_tabs` | Extension が把握している WebMCP 対応タブ一覧を返す（Extension への live 問い合わせ） |
 | `webmcp_discover_tools` | 指定タブ（省略時はアクティブタブ）の WebMCP tool を検出する。デフォルトはキャッシュを返し、`forceRefresh: true` で再スキャンする |
-| `webmcp_call_tool` | 指定タブの WebMCP tool を `toolId` / `args` を指定して実行する |
+| `webmcp_call_tool` | 指定タブの WebMCP tool を `toolId` / `args` を指定して実行する。`timeoutMs`（デフォルト30秒）で待ち時間を調整可能 |
 | `webmcp_ping` | Extension との疎通確認（レイテンシ計測）。ページ操作は行わない |
 
 ### 入出力の例
@@ -134,6 +134,12 @@ ws://127.0.0.1:8787
 
 Extension が未接続の場合、すべての tool 呼び出しはエラー（`ok: false` またはエラーメッセージ）を
 返すだけで、サーバーがクラッシュしたりハングしたりすることはありません。
+
+> **注:** `webmcp_discover_tools` の結果で `requiresUserGesture: true` になっている tool
+> （`toolautosubmit` の無い宣言型フォーム）は、実機検証の結果、人間が実際に送信ボタンを押すまで
+> `webmcp_call_tool` が応答を返さないことがあります（ブラウザのネイティブ実装依存）。人が操作しない
+> 自動実行の文脈でこの手の tool を呼ぶ場合は、`timeoutMs` を十分長く設定するか、そもそも呼び出さずに
+> 人間へ操作を促す設計にしてください。
 
 > **注:** `result` は tool の `execute()` が返した値をそのまま中継したものです。実機の
 > `document.modelContext.executeTool()` で検証したところ、ページ側が `{ ok: true, city }` のような
