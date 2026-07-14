@@ -43,6 +43,7 @@ export function registerTools(server: McpServer, wsServer: BridgeWsServer, regis
         extensionVersion: client?.version,
         tabsCount: registry.list().length,
         activeTabId: registry.getActiveTabId(),
+        wsListenError: wsServer.getListenError() ?? undefined,
       });
     },
   );

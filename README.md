@@ -24,7 +24,10 @@ bun run dev
 ```
 
 - MCP サーバーは **stdio** で待受けます（Antigravity CLI から起動されるのを想定）。
-- 同時に WebSocket サーバーが `ws://127.0.0.1:8787` に起動します（`127.0.0.1` のみ bind、外部からは接続不可）。
+- 同時に WebSocket サーバーが `ws://127.0.0.1:58787` に起動します（`127.0.0.1` のみ bind、外部からは接続不可）。
+  8787 ではなく 58787 なのは、`wrangler dev`（Cloudflare Workers）のデフォルトポートと衝突するため
+  （Workers開発を並行して行っていると、拡張機能がこちらではなく wrangler 側に接続しにいこうとして
+  ずっと繋がらなくなる不具合があった）。
 - ログはすべて **stderr** に出力されます（stdout は MCP の JSON-RPC 通信専用のため）。
 
 環境変数 `WS_PORT` で WebSocket のポートを変更できます。
@@ -109,7 +112,7 @@ npm に公開済みの場合、事前の `bun install` やパスの指定なし�
 ## WebSocket URL
 
 ```
-ws://127.0.0.1:8787
+ws://127.0.0.1:58787
 ```
 
 （`WS_PORT` 環境変数で変更可）。Chrome Extension 側は起動時にこの URL へ接続しにいきます。
@@ -118,7 +121,7 @@ ws://127.0.0.1:8787
 
 | tool | 説明 |
 | --- | --- |
-| `webmcp_get_status` | Extension の接続状態、既知タブ数、アクティブタブ ID を返す |
+| `webmcp_get_status` | Extension の接続状態、既知タブ数、アクティブタブ ID を返す。WebSocket サーバー自体が bind に失敗している場合（他プロセスによるポート占有など）は `wsListenError` にその理由が入る |
 | `webmcp_list_tabs` | Extension が把握している WebMCP 対応タブ一覧を返す（Extension への live 問い合わせ） |
 | `webmcp_discover_tools` | 指定タブ（省略時はアクティブタブ）の WebMCP tool を検出する。デフォルトはキャッシュを返し、`forceRefresh: true` で再スキャンする |
 | `webmcp_call_tool` | 指定タブの WebMCP tool を `toolId` / `args` を指定して実行する。`timeoutMs`（デフォルト30秒）で待ち時間を調整可能 |

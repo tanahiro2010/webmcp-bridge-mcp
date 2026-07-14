@@ -27,17 +27,37 @@ const DEFAULT_TIMEOUT_MS = 10_000;
  */
 export class BridgeWsServer {
   private readonly wss: WebSocketServer;
+  private readonly port: number;
   private socket: WebSocket | null = null;
   private client: ExtensionClient | null = null;
   private readonly pending = new Map<string, PendingRequest>();
   private eventHandler: EventHandler | null = null;
   private disconnectHandler: DisconnectHandler | null = null;
+  private listenError: string | null = null;
 
   constructor(port: number) {
+    this.port = port;
     this.wss = new WebSocketServer({ host: "127.0.0.1", port });
     this.wss.on("connection", (socket) => this.handleConnection(socket));
-    this.wss.on("error", (err) => console.error("[bridge] server error:", err));
+    this.wss.on("error", (err: NodeJS.ErrnoException) => {
+      // A failed bind (most commonly EADDRINUSE - some other local dev server, e.g. a
+      // `wrangler dev` Cloudflare Workers server, also defaulting to this same port) used
+      // to only ever get logged to stderr here. The extension would then just retry-loop
+      // against a WS server that was never actually listening, forever, with nothing in any
+      // MCP tool response hinting at why. Surface it through webmcp_get_status too so an
+      // agent (or a human reading its output) can actually diagnose it.
+      if (err.code === "EADDRINUSE") {
+        this.listenError = `Port ${this.port} is already in use by another process. Set the WS_PORT environment variable to a free port and restart.`;
+      } else {
+        this.listenError = err.message;
+      }
+      console.error("[bridge] server error:", err, "-", this.listenError);
+    });
     console.error(`[bridge] WebSocket server listening on ws://127.0.0.1:${port}`);
+  }
+
+  getListenError(): string | null {
+    return this.listenError;
   }
 
   onEvent(handler: EventHandler): void {

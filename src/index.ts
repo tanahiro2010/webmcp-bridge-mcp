@@ -10,7 +10,10 @@ import {
 import { TabRegistry } from "./registry/tabs.js";
 import { registerTools } from "./mcp/tools.js";
 
-const WS_PORT = Number(process.env.WS_PORT) || 8787;
+// NOT 8787: that's `wrangler dev`'s (Cloudflare Workers) default dev-server port too, and
+// this project turned out to collide with it constantly for anyone also doing Workers
+// development alongside it (see webmcp-bridge-mcp/README.md).
+const WS_PORT = Number(process.env.WS_PORT) || 58787;
 
 async function main(): Promise<void> {
   const registry = new TabRegistry();

@@ -26,7 +26,7 @@ class FakeExtension {
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket("ws://127.0.0.1:8787");
+      const ws = new WebSocket("ws://127.0.0.1:58787");
       this.ws = ws;
       ws.onopen = () => {
         this.send({ kind: "event", event: "extension/hello", payload: { version: "0.1.0-test" } });
