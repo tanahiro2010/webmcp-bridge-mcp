@@ -1,6 +1,6 @@
 {
   "name": "webmcp-bridge-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server that bridges an MCP client (e.g. Antigravity CLI) to a Chrome extension over WebSocket, so MCP tool calls can drive WebMCP tools on the currently open web page.",
   "type": "module",
   "bin": {
