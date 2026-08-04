@@ -12,6 +12,8 @@ function textOf(result: any): any {
   return item && item.type === "text" && item.text ? JSON.parse(item.text) : undefined;
 }
 
+const FIXED_MANIFEST_HASH = "fixed-test-hash";
+
 /**
  * Stands in for a real Chrome extension's background.ts: speaks the exact same
  * BridgeRequest/BridgeResponse/BridgeEvent wire protocol over a real WebSocket
@@ -19,10 +21,19 @@ function textOf(result: any): any {
  * the full bridge/registry/router logic without a real browser - the "Agent" side
  * (an MCP client) is likewise real (@modelcontextprotocol/sdk's Client), just scripted
  * instead of driven by an LLM.
+ *
+ * navigationEpoch/manifestHash are kept simple and controllable here (rather than a real
+ * hash of the tool list) so tests can deliberately simulate navigation/mutation and assert
+ * that the MCP server's STALE_DISCOVERY / approval lifecycle checks actually reject stale
+ * calls - the point of this bridge, per design review, is that a page tool must NOT behave
+ * like a stable capability across navigations.
  */
 class FakeExtension {
   private ws: WebSocket | null = null;
   readonly tabId = 1;
+  navigationEpoch = 0;
+  manifestHash = FIXED_MANIFEST_HASH;
+  private approvals = new Map<string, { toolId: string; reviewState: Record<string, unknown> }>();
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -39,6 +50,14 @@ class FakeExtension {
 
   private send(obj: unknown): void {
     this.ws?.send(JSON.stringify(obj));
+  }
+
+  private matchesLiveState(token: { origin?: string; navigationEpoch?: number; manifestHash?: string } | undefined): string | null {
+    if (!token) return "missing discoveryToken";
+    if (token.origin !== "https://example.com") return "origin mismatch";
+    if (token.navigationEpoch !== this.navigationEpoch) return "navigationEpoch mismatch";
+    if (token.manifestHash !== this.manifestHash) return "manifestHash mismatch";
+    return null;
   }
 
   private async handleMessage(raw: string): Promise<void> {
@@ -77,21 +96,70 @@ class FakeExtension {
           kind: "response",
           id: msg.id,
           ok: true,
-          result: { tabId: msg.params.tabId, tools: this.toolManifests(msg.params.tabId) },
+          result: {
+            tabId: msg.params.tabId,
+            origin: "https://example.com",
+            navigationEpoch: this.navigationEpoch,
+            manifestHash: this.manifestHash,
+            tools: this.toolManifests(msg.params.tabId),
+          },
         });
         return;
 
       case "tool/call": {
-        const { toolId, args } = msg.params;
+        const { toolId, args, discoveryToken } = msg.params;
+        const mismatch = this.matchesLiveState(discoveryToken);
+        if (mismatch) {
+          this.send({ kind: "response", id: msg.id, ok: false, error: { code: "STALE_DISCOVERY", message: mismatch } });
+          return;
+        }
         if (toolId === "reserve_hotel") {
           this.send({ kind: "response", id: msg.id, ok: true, result: { ok: true, result: { ok: true, args } } });
         } else if (toolId === "search_hotels") {
           // Simulates a slower page-side call to exercise concurrency (no head-of-line blocking).
           await new Promise((r) => setTimeout(r, 200));
           this.send({ kind: "response", id: msg.id, ok: true, result: { ok: true, result: { ok: true, city: args?.city } } });
+        } else if (toolId === "book_venue") {
+          this.send({
+            kind: "response",
+            id: msg.id,
+            ok: true,
+            result: { ok: true, result: { pending: true, message: "awaiting human confirmation" } },
+          });
         } else {
           this.send({ kind: "response", id: msg.id, ok: true, result: { ok: false, error: `unknown tool: ${toolId}` } });
         }
+        return;
+      }
+
+      case "tool/request_submit_approval": {
+        const { toolId, args, discoveryToken } = msg.params;
+        const mismatch = this.matchesLiveState(discoveryToken);
+        if (mismatch) {
+          this.send({ kind: "response", id: msg.id, ok: false, error: { code: "STALE_DISCOVERY", message: mismatch } });
+          return;
+        }
+        const token = `approval-${msg.id}`;
+        const reviewState = { ...(args ?? {}) };
+        this.approvals.set(token, { toolId, reviewState });
+        this.send({
+          kind: "response",
+          id: msg.id,
+          ok: true,
+          result: { approvalToken: token, expiresAt: Date.now() + 20_000, reviewState },
+        });
+        return;
+      }
+
+      case "tool/submit": {
+        const { toolId, approvalToken } = msg.params;
+        const approval = this.approvals.get(approvalToken);
+        this.approvals.delete(approvalToken); // single-use, same as the real extension
+        if (!approval || approval.toolId !== toolId) {
+          this.send({ kind: "response", id: msg.id, ok: true, result: { ok: false, error: "Unknown or already-consumed approval token." } });
+          return;
+        }
+        this.send({ kind: "response", id: msg.id, ok: true, result: { ok: true, result: { ok: true, ...approval.reviewState } } });
         return;
       }
 
@@ -120,6 +188,16 @@ class FakeExtension {
         origin: "https://example.com",
         tabId,
       },
+      {
+        id: "book_venue",
+        name: "book_venue",
+        description: "Book a venue (manual confirmation required)",
+        source: "declarative",
+        requiresUserGesture: true,
+        inputSchema: { type: "object", properties: { venue: { type: "string" } }, required: ["venue"] },
+        origin: "https://example.com",
+        tabId,
+      },
     ];
   }
 
@@ -143,8 +221,20 @@ class FakeExtension {
         active: true,
         installed: false,
         tools: this.toolManifests(this.tabId),
+        navigationEpoch: this.navigationEpoch,
+        manifestHash: this.manifestHash,
       },
     });
+  }
+
+  /** Simulates a real navigation: bumps navigationEpoch, as background.ts does on chrome.tabs.onUpdated. */
+  navigate(): void {
+    this.navigationEpoch += 1;
+  }
+
+  /** Simulates a SPA mutating its tool/form definitions without a full navigation. */
+  mutateManifest(): void {
+    this.manifestHash = `${this.manifestHash}-mutated`;
   }
 
   disconnect(): void {
@@ -200,20 +290,29 @@ describe("webmcp-bridge-mcp <-> fake extension", () => {
     expect(tabsList.tabs[0].tabId).toBe(1);
   });
 
-  test("webmcp_discover_tools defaults to cache, forceRefresh does a live round trip", async () => {
+  test("webmcp_discover_tools defaults to cache, forceRefresh does a live round trip, and returns a discoveryToken", async () => {
     const cached = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: {} }));
-    expect(cached.tools).toHaveLength(2);
+    expect(cached.tools).toHaveLength(3);
+    expect(cached.discoveryToken).toEqual({ origin: "https://example.com", navigationEpoch: 0, manifestHash: FIXED_MANIFEST_HASH });
 
     const fresh = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
-    expect(fresh.tools).toHaveLength(2);
+    expect(fresh.tools).toHaveLength(3);
+    expect(fresh.discoveryToken).toEqual(cached.discoveryToken);
   });
 
   test("concurrent webmcp_call_tool calls resolve independently (no head-of-line blocking)", async () => {
+    const discovery = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+    const discoveryToken = discovery.discoveryToken;
+
     const startedAt = Date.now();
     const [reserve, search, unknown] = await Promise.all([
-      client.callTool({ name: "webmcp_call_tool", arguments: { toolId: "reserve_hotel", args: { city: "Osaka" } } }).then(textOf),
-      client.callTool({ name: "webmcp_call_tool", arguments: { toolId: "search_hotels", args: { city: "Osaka" } } }).then(textOf),
-      client.callTool({ name: "webmcp_call_tool", arguments: { toolId: "no_such_tool" } }).then(textOf),
+      client
+        .callTool({ name: "webmcp_call_tool", arguments: { toolId: "reserve_hotel", args: { city: "Osaka" }, discoveryToken } })
+        .then(textOf),
+      client
+        .callTool({ name: "webmcp_call_tool", arguments: { toolId: "search_hotels", args: { city: "Osaka" }, discoveryToken } })
+        .then(textOf),
+      client.callTool({ name: "webmcp_call_tool", arguments: { toolId: "no_such_tool", discoveryToken } }).then(textOf),
     ]);
     const elapsed = Date.now() - startedAt;
 
@@ -225,7 +324,97 @@ describe("webmcp-bridge-mcp <-> fake extension", () => {
     expect(elapsed).toBeLessThan(600); // the 200ms slow call must not have serialized the others
   });
 
+  test("webmcp_call_tool rejects a stale discoveryToken after navigation, and succeeds again after re-discovery", async () => {
+    const stale = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+
+    ext.navigate(); // simulates the tab navigating to a new page since discovery
+
+    const rejected = textOf(
+      await client.callTool({
+        name: "webmcp_call_tool",
+        arguments: { toolId: "reserve_hotel", args: { city: "Osaka" }, discoveryToken: stale.discoveryToken },
+      }),
+    );
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toContain("STALE_DISCOVERY");
+
+    const fresh = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+    const accepted = textOf(
+      await client.callTool({
+        name: "webmcp_call_tool",
+        arguments: { toolId: "reserve_hotel", args: { city: "Osaka" }, discoveryToken: fresh.discoveryToken },
+      }),
+    );
+    expect(accepted.ok).toBe(true);
+  });
+
+  test("webmcp_call_tool rejects a discoveryToken whose manifest was mutated (SPA swapped a form) without a navigation", async () => {
+    const discovery = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+
+    ext.mutateManifest(); // no navigate() - simulates a SPA changing tools in place
+
+    const rejected = textOf(
+      await client.callTool({
+        name: "webmcp_call_tool",
+        arguments: { toolId: "reserve_hotel", args: { city: "Osaka" }, discoveryToken: discovery.discoveryToken },
+      }),
+    );
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toContain("STALE_DISCOVERY");
+  });
+
+  test("high-risk submit approval flow: request approval, then redeem it to submit", async () => {
+    const discovery = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+
+    const pending = textOf(
+      await client.callTool({
+        name: "webmcp_call_tool",
+        arguments: { toolId: "book_venue", args: { venue: "Grand Hall" }, discoveryToken: discovery.discoveryToken },
+      }),
+    );
+    expect(pending.ok).toBe(true);
+    expect(pending.result.pending).toBe(true);
+
+    const approval = textOf(
+      await client.callTool({
+        name: "webmcp_request_submit_approval",
+        arguments: { toolId: "book_venue", args: { venue: "Grand Hall" }, discoveryToken: discovery.discoveryToken },
+      }),
+    );
+    expect(approval.ok).toBe(true);
+    expect(typeof approval.approvalToken).toBe("string");
+    expect(approval.reviewState).toEqual({ venue: "Grand Hall" });
+
+    const submitted = textOf(
+      await client.callTool({ name: "webmcp_submit_tool", arguments: { toolId: "book_venue", approvalToken: approval.approvalToken } }),
+    );
+    expect(submitted.ok).toBe(true);
+    expect(submitted.result.venue).toBe("Grand Hall");
+  });
+
+  test("an approval token can only be redeemed once", async () => {
+    const discovery = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
+    const approval = textOf(
+      await client.callTool({
+        name: "webmcp_request_submit_approval",
+        arguments: { toolId: "book_venue", args: { venue: "Second Hall" }, discoveryToken: discovery.discoveryToken },
+      }),
+    );
+
+    const first = textOf(
+      await client.callTool({ name: "webmcp_submit_tool", arguments: { toolId: "book_venue", approvalToken: approval.approvalToken } }),
+    );
+    expect(first.ok).toBe(true);
+
+    const second = textOf(
+      await client.callTool({ name: "webmcp_submit_tool", arguments: { toolId: "book_venue", approvalToken: approval.approvalToken } }),
+    );
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain("Unknown or already-consumed approval token");
+  });
+
   test("disconnecting the extension clears the registry and fails fast", async () => {
+    const discovery = textOf(await client.callTool({ name: "webmcp_discover_tools", arguments: { forceRefresh: true } }));
     ext.disconnect();
     await new Promise((r) => setTimeout(r, 300));
 
@@ -233,7 +422,12 @@ describe("webmcp-bridge-mcp <-> fake extension", () => {
     expect(status.extensionConnected).toBe(false);
     expect(status.tabsCount).toBe(0);
 
-    const afterDisconnect = textOf(await client.callTool({ name: "webmcp_call_tool", arguments: { toolId: "reserve_hotel", tabId: 1 } }));
+    const afterDisconnect = textOf(
+      await client.callTool({
+        name: "webmcp_call_tool",
+        arguments: { toolId: "reserve_hotel", tabId: 1, discoveryToken: discovery.discoveryToken },
+      }),
+    );
     expect(afterDisconnect.ok).toBe(false);
     expect(typeof afterDisconnect.error).toBe("string");
   });
