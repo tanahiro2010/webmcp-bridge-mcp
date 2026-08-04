@@ -23,6 +23,8 @@ export class TabRegistry {
       installed: update.installed ?? existing?.installed ?? false,
       tools: update.tools ?? existing?.tools ?? [],
       lastSeenAt: Date.now(),
+      navigationEpoch: update.navigationEpoch ?? existing?.navigationEpoch ?? 0,
+      manifestHash: update.manifestHash ?? existing?.manifestHash ?? "",
     };
     this.tabs.set(update.tabId, merged);
     return merged;

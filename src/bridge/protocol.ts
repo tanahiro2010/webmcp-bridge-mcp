@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-export const BRIDGE_REQUEST_METHODS = ["tabs/list", "tab/discover_tools", "tool/call", "ping"] as const;
+export const BRIDGE_REQUEST_METHODS = [
+  "tabs/list",
+  "tab/discover_tools",
+  "tool/call",
+  "tool/request_submit_approval",
+  "tool/submit",
+  "ping",
+] as const;
 export type BridgeRequestMethod = (typeof BRIDGE_REQUEST_METHODS)[number];
 
 export const BRIDGE_EVENT_NAMES = [
@@ -88,6 +95,14 @@ export const webMcpTabEventPayloadSchema = z.object({
   active: z.boolean(),
   installed: z.boolean(),
   tools: z.array(webMcpToolManifestSchema),
+  navigationEpoch: z.number().int(),
+  manifestHash: z.string(),
+});
+
+export const discoveryTokenSchema = z.object({
+  origin: z.string(),
+  navigationEpoch: z.number().int(),
+  manifestHash: z.string(),
 });
 
 export const tabActiveChangedPayloadSchema = z.object({
@@ -107,6 +122,9 @@ export const extensionHelloPayloadSchema = z.object({
 
 export const discoverToolsResultSchema = z.object({
   tabId: z.number().int(),
+  origin: z.string(),
+  navigationEpoch: z.number().int(),
+  manifestHash: z.string(),
   tools: z.array(webMcpToolManifestSchema),
 });
 
@@ -114,6 +132,12 @@ export const toolCallResultSchema = z.object({
   ok: z.boolean(),
   result: z.unknown().optional(),
   error: z.string().optional(),
+});
+
+export const submitApprovalResultSchema = z.object({
+  approvalToken: z.string(),
+  expiresAt: z.number(),
+  reviewState: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const tabsListResultSchema = z.object({
