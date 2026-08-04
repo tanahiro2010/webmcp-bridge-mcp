@@ -123,9 +123,59 @@ ws://127.0.0.1:58787
 | --- | --- |
 | `webmcp_get_status` | Extension の接続状態、既知タブ数、アクティブタブ ID を返す。WebSocket サーバー自体が bind に失敗している場合（他プロセスによるポート占有など）は `wsListenError` にその理由が入る |
 | `webmcp_list_tabs` | Extension が把握している WebMCP 対応タブ一覧を返す（Extension への live 問い合わせ） |
-| `webmcp_discover_tools` | 指定タブ（省略時はアクティブタブ）の WebMCP tool を検出する。デフォルトはキャッシュを返し、`forceRefresh: true` で再スキャンする |
-| `webmcp_call_tool` | 指定タブの WebMCP tool を `toolId` / `args` を指定して実行する。`timeoutMs`（デフォルト30秒）で待ち時間を調整可能 |
+| `webmcp_discover_tools` | 指定タブ（省略時はアクティブタブ）の WebMCP tool を検出する。デフォルトはキャッシュを返し、`forceRefresh: true` で再スキャンする。結果には `discoveryToken`（後述）が含まれる |
+| `webmcp_call_tool` | 指定タブの WebMCP tool を `toolId` / `args` / `discoveryToken` を指定して実行する。`timeoutMs`（デフォルト30秒）で待ち時間を調整可能 |
+| `webmcp_request_submit_approval` | **[HIGH RISK]** `toolautosubmit` の無い宣言型 tool を送信するための、短命・単回使用の承認トークンを要求する（詳細は後述） |
+| `webmcp_submit_tool` | **[HIGH RISK]** `webmcp_request_submit_approval` が返した `approvalToken` を使って実際に送信を確定させる |
 | `webmcp_ping` | Extension との疎通確認（レイテンシ計測）。ページ操作は行わない |
+
+### discoveryToken: タブ・オリジン・ナビゲーション世代・マニフェストへの束縛
+
+タブスコープの寿命（タブを閉じたりページ遷移したりすれば tool は消える）はそれ自体はセキュリティ上
+有用な性質ですが、ブリッジがそれを暗黙のうちに弱めてしまう経路があります。具体的には：
+
+- `webmcp_discover_tools` を呼んだ後にタブが別のページへ遷移した
+- SPA が同じ URL のまま DOM 上のフォームを差し替えた（`toolname` は同じだが中身が変わった）
+- tool の定義（`inputSchema` など）が `webmcp_discover_tools` の呼び出しと `webmcp_call_tool` の呼び出しの間に変化した
+
+こうした場合、"discover した時点の tool" と "実際に実行される tool" が食い違ったまま呼び出しが
+通ってしまうと、ページ tool が実質的に「安定した MCP capability」であるかのように振る舞ってしまい、
+タブスコープの寿命という前提が壊れます。
+
+これを防ぐため、`webmcp_discover_tools` の結果には `origin` / `navigationEpoch`
+（Extension がこのタブのナビゲーションごとにインクリメントするカウンタ）/ `manifestHash`
+（そのタブの現在の tool 一覧から計算したハッシュ）の3つ組からなる `discoveryToken` が含まれます。
+`webmcp_call_tool` / `webmcp_request_submit_approval` / `webmcp_submit_tool` はこの
+`discoveryToken` を要求し、Extension 側 (`background.ts`) が実行の直前に **タブの現在の
+生の状態**（origin・navigationEpoch・再スキャンした manifestHash）と突き合わせて一致することを
+確認します。一致しなければ `STALE_DISCOVERY` エラーで実行を拒否するので、
+`webmcp_discover_tools` をやり直してから再試行してください。
+
+### webmcp_submit_tool: 独立した high-risk capability としての承認フロー
+
+`webmcp_submit_tool` は WebMCP 仕様が意図する安全機構（`toolautosubmit` の無い宣言型フォームは
+既定で人間の確認を要求する）を迂回するものであり、`webmcp_call_tool` の単なる兄弟 tool として
+扱うべきではありません。そのため2段階に分離しています。
+
+1. **`webmcp_request_submit_approval`**（`[HIGH RISK]`）— `tabId` / `toolId` / `args` /
+   `discoveryToken` を渡すと、Extension がそのタブの現在の生の状態を確認した上で、フォームの
+   **実際に画面上にある現在のフィールド値**（`reviewState`）を読み取り、それを含めて
+   `{tabId, toolId, origin, navigationEpoch, manifestHash, args, reviewState}` に束縛した
+   短命（既定20秒）・単回使用の `approvalToken` を発行します。`reviewState` は承認前に
+   必ず確認してください。
+2. **`webmcp_submit_tool`**（`[HIGH RISK]`）— `approvalToken` を渡して実際に送信します。
+   Extension は送信の直前に、トークンの有効期限・未使用であること・
+   タブの origin/navigationEpoch/manifestHash が承認時と変わっていないこと・
+   フォームの現在の実際のフィールド値が承認時の `reviewState` と一致することを
+   すべて再チェックします。いずれかが変化していれば拒否するので、
+   `webmcp_request_submit_approval` からやり直してください。
+
+承認トークンは Extension の Service Worker のメモリ上にのみ保持され、どこにも永続化されません。
+MV3 の Service Worker はアイドル状態でサスペンドされることがあり（README 下部の実機検証の節参照）、
+再開後にこの状態が失われるのは意図的な挙動です。サスペンド前に発行された承認をサスペンド後の
+Service Worker が「復元」して、変わってしまったかもしれないページの状態にそのまま結び付けて
+しまうことがあってはならないため、再開後の Service Worker は単に「未知のトークン」として
+拒否します。
 
 ### 入出力の例
 
@@ -135,16 +185,47 @@ ws://127.0.0.1:58787
 // input
 { "tabId": 123, "forceRefresh": true }
 // output (content[0].text の JSON)
-{ "tabId": 123, "tools": [ { "id": "reserve_hotel", "name": "reserve_hotel", "source": "imperative", ... } ] }
+{
+  "tabId": 123,
+  "origin": "https://example.com",
+  "navigationEpoch": 0,
+  "manifestHash": "a1b2c3d4",
+  "tools": [ { "id": "reserve_hotel", "name": "reserve_hotel", "source": "imperative", ... } ],
+  "discoveryToken": { "origin": "https://example.com", "navigationEpoch": 0, "manifestHash": "a1b2c3d4" }
+}
 ```
 
 `webmcp_call_tool`
 
 ```json
 // input
-{ "toolId": "reserve_hotel", "args": { "city": "Osaka" } }
+{
+  "toolId": "reserve_hotel",
+  "args": { "city": "Osaka" },
+  "discoveryToken": { "origin": "https://example.com", "navigationEpoch": 0, "manifestHash": "a1b2c3d4" }
+}
 // output
 { "ok": true, "result": { "ok": true, "city": "Osaka", "confirmationId": "RES-12345" } }
+// or, if the tab navigated / the manifest mutated since discovery:
+{ "ok": false, "error": "STALE_DISCOVERY: Tab navigated since discovery." }
+```
+
+`webmcp_request_submit_approval` → `webmcp_submit_tool`
+
+```json
+// input (webmcp_request_submit_approval)
+{
+  "toolId": "search_hotels",
+  "args": { "city": "Osaka" },
+  "discoveryToken": { "origin": "https://example.com", "navigationEpoch": 0, "manifestHash": "a1b2c3d4" }
+}
+// output
+{ "ok": true, "approvalToken": "1b3e...", "expiresAt": 1735900000000, "reviewState": { "city": "Osaka" } }
+
+// input (webmcp_submit_tool)
+{ "toolId": "search_hotels", "approvalToken": "1b3e..." }
+// output
+{ "ok": true, "result": { "ok": true, "city": "Osaka" } }
 ```
 
 `source` は [WebMCP 仕様](https://webmachinelearning.github.io/webmcp/) 準拠の検出元を表します
@@ -159,6 +240,16 @@ Extension が未接続の場合、すべての tool 呼び出しはエラー（`
 > `webmcp_call_tool` が応答を返さないことがあります（ブラウザのネイティブ実装依存）。人が操作しない
 > 自動実行の文脈でこの手の tool を呼ぶ場合は、`timeoutMs` を十分長く設定するか、そもそも呼び出さずに
 > 人間へ操作を促す設計にしてください。
+>
+> `webmcp_request_submit_approval` → `webmcp_submit_tool` はこの「人間のクリック待ち」を agent 側から
+> 明示的に上書きするための、2段階に分かれた `[HIGH RISK]` tool です（詳細は上の節を参照）。
+> **これは WebMCP 仕様が意図している安全機構（宣言型フォームは既定で人間の確認を要求する）を
+> 迂回するものだと理解した上で使ってください。** `webmcp_call_tool` で入力を埋めて `pending: true` を
+> 受け取った後、内容（`reviewState`）を確認して自動的に送信してよいと判断した場合にのみ呼び出す想定です。
+> なお、これが効くのはこの拡張機能自身の polyfill 実装（`document.modelContext` が未実装のブラウザ）
+> に対してのみです。ネイティブ実装がある一部のブラウザは `executeTool()` 自体を人間のクリックまで
+> ブロックする（前述）ため、`pending` 状態を経由せずそもそも `webmcp_call_tool` から返ってこず、
+> この承認フローを使う隙がありません。
 
 > **注:** `result` は tool の `execute()` が返した値をそのまま中継したものです。実機の
 > `document.modelContext.executeTool()` で検証したところ、ページ側が `{ ok: true, city }` のような
